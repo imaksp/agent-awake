@@ -93,15 +93,48 @@ let huge = #"{"type":"assistant","cwd":"/w/big","message":{"stop_reason":"end_tu
     + String(repeating: "x", count: 600 * 1024) + #""}}"#
 write("claude/-w-big/huge.jsonl", [prompt, huge], age: 10)
 
+// Replies that ended to wait for a background task, which is still running for
+// all but the last. The subagent waits too, but its session's main log stands for it.
+write("claude/-work-bg/waiting.jsonl", [prompt, toolUse, toolResult, endTurn], age: 40 * 60)
+write("claude/-work-bg/waiting/subagents/agent-1.jsonl", [prompt, endTurn], age: 40 * 60)
+write("claude/-work-bg/waited-too-long.jsonl", [prompt, endTurn], age: 3 * 60 * 60)
+write("claude/-work-bg/task-ended.jsonl", [prompt, endTurn], age: 40 * 60)
+let tasks = "/private/tmp/claude-501/-work-bg"
+let taskOutputs: Set = [
+    "\(tasks)/waiting/tasks/b1.output",
+    "\(tasks)/waited-too-long/tasks/b2.output",
+    "\(tasks)/not-a-task/b3.output",
+    "/Users/me/claude-notes/x/task-ended/tasks/b4.txt",
+]
+
 func names(_ sessions: [AgentSession]) -> [String] { sessions.map(\.log.lastPathComponent).sorted() }
 
-let claudeFound = AgentActivity.workingSessions(of: ClaudeCode(root: root.appendingPathComponent("claude")))
+let claudeFound = AgentActivity.workingSessions(
+    of: ClaudeCode(root: root.appendingPathComponent("claude"), openOutputs: { taskOutputs }))
 check(
-    names(claudeFound) == ["long-tool.jsonl", "running.jsonl", "unreadable-fresh.jsonl"],
+    names(claudeFound) == ["long-tool.jsonl", "running.jsonl", "unreadable-fresh.jsonl", "waiting.jsonl"],
     "claude sessions, got \(names(claudeFound))")
 check(
-    claudeFound.map { $0.project ?? "-" }.sorted() == ["-", "api", "api"],
+    claudeFound.map { $0.project ?? "-" }.sorted() == ["-", "api", "api", "api"],
     "claude projects, got \(claudeFound.map { $0.project ?? "-" })")
+check(
+    names(AgentActivity.workingSessions(of: ClaudeCode(root: root.appendingPathComponent("claude"), openOutputs: { [] })))
+        == ["long-tool.jsonl", "running.jsonl", "unreadable-fresh.jsonl"],
+    "without a running task the wait is idle")
+
+// A real process writing to a task file is found.
+let taskFile = root.appendingPathComponent("claude-501/-work-live/live-session/tasks/b9.output")
+try! FileManager.default.createDirectory(at: taskFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+FileManager.default.createFile(atPath: taskFile.path, contents: nil)
+let sleeper = Process()
+sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+sleeper.arguments = ["30"]
+sleeper.standardOutput = try! FileHandle(forWritingTo: taskFile)
+try! sleeper.run()
+check(ClaudeCode().sessionsWithBackgroundTasks().contains("live-session"), "a running background shell is found")
+sleeper.terminate()
+sleeper.waitUntilExit()
+check(!ClaudeCode().sessionsWithBackgroundTasks().contains("live-session"), "an ended background shell is not")
 
 write("gemini/abc123/chats/session-1.json", ["{}"], age: 30)
 write("gemini/abc123/chats/session-2.json", ["{}"], age: 4 * 60)

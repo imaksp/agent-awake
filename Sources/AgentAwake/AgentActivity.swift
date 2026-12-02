@@ -28,11 +28,19 @@ protocol AgentSource: Sendable {
     /// they don't show it.
     func state(newestFirst entries: [[String: Any]]) -> TurnState?
     func project(newestFirst entries: [[String: Any]]) -> String?
+    /// Sessions with a background task still running, such as a shell command the
+    /// agent ended its reply to wait for. Its log goes quiet until the task ends, so
+    /// it can't show this. Read once per scan.
+    func sessionsWithBackgroundTasks() -> Set<String>
+    /// The session whose main log this is, or nil for any other log.
+    func mainSession(of log: URL) -> String?
 }
 
 extension AgentSource {
     var readsEntries: Bool { true }
     func shouldDescend(into folder: URL) -> Bool { true }
+    func sessionsWithBackgroundTasks() -> Set<String> { [] }
+    func mainSession(of log: URL) -> String? { nil }
 }
 
 enum AgentActivity {
@@ -45,6 +53,12 @@ enum AgentActivity {
     /// If the last entries don't show the state, a log written this recently counts
     /// as working. Logs with an unknown format still keep the Mac awake through a turn.
     static let freshFor: TimeInterval = 3 * 60
+
+    /// A session waiting on a background task counts as working until its log has
+    /// been untouched this long. Long enough for a test suite or benchmark run; it
+    /// stops a dev server left running in the background from holding the Mac awake
+    /// all day.
+    static let backgroundTaskLimit: TimeInterval = 2 * 60 * 60
 
     static func workingSessions(of sources: [any AgentSource], now: Date = Date()) -> [AgentSession] {
         sources.flatMap { workingSessions(of: $0, now: now) }
@@ -59,6 +73,7 @@ enum AgentActivity {
                 options: [.skipsHiddenFiles])
         else { return [] }
 
+        let backgroundTasks = source.sessionsWithBackgroundTasks()
         var sessions: [AgentSession] = []
         for case let url as URL in walker {
             guard let values = try? url.resourceValues(forKeys: Set(keys)) else { continue }
@@ -69,7 +84,8 @@ enum AgentActivity {
                 let modified = values.contentModificationDate
             else { continue }
             let age = now.timeIntervalSince(modified)
-            guard age < staleAfter else { continue }
+            let waitsOnTask = source.mainSession(of: url).map(backgroundTasks.contains) ?? false
+            guard age < (waitsOnTask ? backgroundTaskLimit : staleAfter) else { continue }
 
             var entries: [[String: Any]] = []
             var state: TurnState?
@@ -81,7 +97,7 @@ enum AgentActivity {
                 state = source.state(newestFirst: entries)
                 if state != nil || !tail.truncated { break }
             }
-            guard (state ?? (age < freshFor ? .working : .idle)) == .working else { continue }
+            guard waitsOnTask || (state ?? (age < freshFor ? .working : .idle)) == .working else { continue }
             sessions.append(AgentSession(agent: source.name, project: source.project(newestFirst: entries), log: url))
         }
         return sessions

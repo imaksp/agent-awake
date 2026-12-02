@@ -14,8 +14,32 @@ struct ClaudeCode: AgentSource {
     let id = "claude-code"
     let name = "Claude Code"
     var root = home.appendingPathComponent(".claude/projects", isDirectory: true)
+    /// Files that running processes write their output to. Replaceable in tests.
+    var openOutputs: @Sendable () -> Set<String> = { OpenFiles.standardOutputs() }
 
     func isSessionLog(_ url: URL) -> Bool { url.pathExtension == "jsonl" }
+
+    /// A background shell writes to `<tmp>/claude-<uid>/<project>/<session>/tasks/<id>.output`
+    /// until it exits. (A background subagent's task file links to its own log,
+    /// which is read like any other.)
+    func sessionsWithBackgroundTasks() -> Set<String> {
+        Set(openOutputs().compactMap { path in
+            let parts = path.split(separator: "/")
+            guard
+                parts.count >= 5, parts[parts.count - 1].hasSuffix(".output"),
+                parts[parts.count - 2] == "tasks", parts[parts.count - 5].hasPrefix("claude-")
+            else { return nil }
+            return String(parts[parts.count - 3])
+        })
+    }
+
+    /// `<project>/<session>.jsonl`; subagent logs sit deeper.
+    func mainSession(of log: URL) -> String? {
+        let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
+        guard log.deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL.path == resolvedRoot
+        else { return nil }
+        return log.deletingPathExtension().lastPathComponent
+    }
 
     func state(newestFirst entries: [[String: Any]]) -> TurnState? {
         var answersTool = false

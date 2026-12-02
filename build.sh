@@ -36,7 +36,8 @@ build_app() {
 case "${1:-}" in
   test)
     swiftc -O -swift-version 6 -target "$(uname -m)-apple-macos$MIN_MACOS" -o build/tests \
-      Sources/AgentAwake/AgentActivity.swift Sources/AgentAwake/Agents.swift Tests/main.swift
+      Sources/AgentAwake/AgentActivity.swift Sources/AgentAwake/Agents.swift Sources/AgentAwake/OpenFiles.swift \
+      Tests/main.swift
     exec build/tests
     ;;
   release)

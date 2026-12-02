@@ -32,7 +32,7 @@ itself. Each agent can be switched on or off from the menu.
 
 | Agent | Log | A turn is running while |
 |---|---|---|
-| Claude Code (VS Code extension and CLI) | `~/.claude/projects/**/*.jsonl` | its last entry is a prompt, tool call or tool result. A finished reply, Esc, API error or local slash command ends it. Subagents are read the same way. |
+| Claude Code (VS Code extension and CLI) | `~/.claude/projects/**/*.jsonl` | its last entry is a prompt, tool call or tool result. A finished reply, Esc, API error or local slash command ends it. Subagents are read the same way. A session also counts while a background shell it started is still running, even after the reply ended to wait for it. |
 | Gemini CLI | `~/.gemini/tmp/*/chats/*.json` | the chat file was written in the last 3 minutes |
 | Antigravity (the app and its VS Code extension) | `~/.gemini/antigravity`: `conversations/`, `brain/`, `conversation_summaries.db` | a conversation or its notes were written in the last 3 minutes |
 
@@ -41,9 +41,17 @@ logs fall back to the same 3-minute rule. The Gemini CLI and Antigravity rules h
 been checked against a live session yet. For any other agent, use *Always* and *Never*
 from the menu, or add an `AgentSource` in `Sources/AgentAwake/Agents.swift`.
 
-Two limits keep a stuck session from holding the Mac awake forever. A log untouched for
+A Claude Code background shell writes its output to
+`<tmp>/claude-<uid>/<project>/<session>/tasks/<id>.output`. While some process of
+yours still has that file as its standard output, the session is waiting on it. The
+app checks only standard output and standard error of your own processes, so this
+costs two system calls per process.
+
+Limits keep a stuck session from holding the Mac awake forever. A log untouched for
 30 minutes stops counting (a forgotten permission prompt, or a window closed
-mid-turn). And the Mac stays awake for only 60 seconds after the last working turn.
+mid-turn). A session waiting on a background task counts for up to 2 hours since
+its log was last written, so a dev server left running doesn't hold the Mac awake
+all day. And the Mac stays awake for only 60 seconds after the last working turn.
 
 ## Menu
 
