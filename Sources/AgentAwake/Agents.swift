@@ -19,6 +19,33 @@ struct ClaudeCode: AgentSource {
 
     func isSessionLog(_ url: URL) -> Bool { url.pathExtension == "jsonl" }
 
+    /// `<session>/tool-results` holds saved tool output, which can be anything, and
+    /// `<project>/memory` holds notes. Between them, thousands of files. Most of the
+    /// rest are the subagent logs of old sessions, so those are skipped too.
+    func shouldDescend(into folder: URL) -> Bool {
+        switch folder.lastPathComponent {
+        case "tool-results", "memory": false
+        case "subagents": !isLongQuiet(subagents: folder)
+        default: true
+        }
+    }
+
+    /// How long a session must be quiet before its subagent logs are no longer looked at.
+    private static let subagentsSkippedAfter: TimeInterval = 24 * 60 * 60
+
+    /// Whether neither `<session>/subagents` nor `<session>.jsonl` has changed for that
+    /// long. Starting a subagent adds a file to the folder, and resuming one writes to
+    /// the session's log, so a subagent at work shows in one of them. The folder alone
+    /// isn't enough: writing to a log already in it doesn't change its date.
+    private func isLongQuiet(subagents folder: URL) -> Bool {
+        let log = folder.deletingLastPathComponent().appendingPathExtension("jsonl")
+        let changes = [folder, log].compactMap {
+            try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        }
+        guard let latest = changes.max() else { return false }
+        return Date().timeIntervalSince(latest) > Self.subagentsSkippedAfter
+    }
+
     /// A background shell writes to `<tmp>/claude-<uid>/<project>/<session>/tasks/<id>.output`
     /// until it exits. (A background subagent's task file links to its own log,
     /// which is read like any other.)

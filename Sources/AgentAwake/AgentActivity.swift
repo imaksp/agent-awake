@@ -19,7 +19,7 @@ protocol AgentSource: Sendable {
     var root: URL { get }
     func isSessionLog(_ url: URL) -> Bool
     /// Whether the scan looks inside a folder under `root`. Saves walking folders
-    /// that can't hold a session log.
+    /// that can't hold the log of a working session.
     func shouldDescend(into folder: URL) -> Bool
     /// Whether its logs are JSONL that `state` can read. If not, the agent counts as
     /// working while a log is being written to, which is all its logs can show.
@@ -89,6 +89,9 @@ enum AgentActivity {
                 let modified = values.contentModificationDate
             else { continue }
             var age = now.timeIntervalSince(modified)
+            // First, since it rules out nearly every log: there are thousands of old
+            // ones, and the checks below are slow in that number.
+            guard age < max(staleAfter, backgroundTaskLimit) else { continue }
             let waitsOnTask = source.mainSession(of: url).map(backgroundTasks.contains) ?? false
             let limit = waitsOnTask ? backgroundTaskLimit : staleAfter
             // Checked before reading too, so old logs are never opened.

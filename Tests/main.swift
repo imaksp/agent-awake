@@ -93,6 +93,28 @@ let huge = #"{"type":"assistant","cwd":"/w/big","message":{"stop_reason":"end_tu
     + String(repeating: "x", count: 600 * 1024) + #""}}"#
 write("claude/-w-big/huge.jsonl", [prompt, huge], age: 10)
 
+// Saved tool output can look like a session log.
+write("claude/-work-api/finished/tool-results/saved.jsonl", [prompt, toolUse], age: 5)
+write("claude/-work-api/memory/notes.jsonl", [prompt, toolUse], age: 5)
+
+// Subagent folders are skipped only once both the folder and the session's log are a
+// day old. Each log inside is fresh, so what is found shows which folders were read.
+let day: TimeInterval = 24 * 60 * 60
+for (session, logAge, folderAge) in [
+    ("quiet", 2 * day, 2 * day), ("resumed", 60, 2 * day), ("new-agent", 2 * day, 60),
+] {
+    write("claude-old/-work-api/\(session).jsonl", [prompt, endTurn], age: logAge)
+    write("claude-old/-work-api/\(session)/subagents/\(session)-agent.jsonl", [prompt, toolUse], age: 60)
+    try! FileManager.default.setAttributes(
+        [.modificationDate: Date().addingTimeInterval(-folderAge)],
+        ofItemAtPath: root.appendingPathComponent("claude-old/-work-api/\(session)/subagents").path)
+}
+let oldFound = AgentActivity.workingSessions(
+    of: ClaudeCode(root: root.appendingPathComponent("claude-old"), openOutputs: { [] }))
+check(
+    names(oldFound) == ["new-agent-agent.jsonl", "resumed-agent.jsonl"],
+    "subagents of long-quiet sessions are skipped, got \(names(oldFound))")
+
 // Replies that ended to wait for a background task, which is still running for
 // all but the last. The subagent waits too, but its session's main log stands for it.
 write("claude/-work-bg/waiting.jsonl", [prompt, toolUse, toolResult, endTurn], age: 40 * 60)

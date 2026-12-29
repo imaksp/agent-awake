@@ -52,7 +52,12 @@ new for 30 minutes stops counting (a forgotten permission prompt, or a window cl
 mid-turn). A session waiting on a background task counts for up to 2 hours since
 its last message, so a dev server left running doesn't hold the Mac awake all day.
 For Claude Code both are measured from the date of the last message, not the file's
-write time, because reopening an old session writes to its log. And the Mac stays awake for only 60 seconds after the last working turn.
+write time, because reopening an old session writes to its log. And the Mac stays
+awake for only 60 seconds after the last working turn.
+
+To keep scans cheap, a Claude Code session's subagent logs are skipped once neither
+its own log nor its subagent folder has changed for a day. `tool-results` and
+`memory` folders are never scanned.
 
 ## Menu
 

@@ -29,12 +29,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let lidSleep = LidSleep()
     private var timer: Timer?
 
-    private var working: [AgentSession] = []
+    /// What the last scan found, or nil when there hasn't been one yet since launch or
+    /// since the mode was chosen.
+    private var working: [AgentSession]?
+    /// Scans run here. Walking thousands of logs takes seconds on a busy Mac, and on
+    /// the main thread that would freeze the icon and menu.
+    private let scanQueue = DispatchQueue(label: "agent-scan", qos: .userInitiated)
+    private var isScanning = false
     private var lastWorkingAt: Date?
     private var isAwake = false
     /// Awake with sleep disabled outright, so closing the lid doesn't stop it.
     private var survivesLidClose = false
     private var pausedAtBattery: Int?
+    /// The menu's status lines, kept so a scan that ends while it is open updates them.
+    private var activityItem: NSMenuItem?
+    private var sleepItem: NSMenuItem?
 
     private let defaults = UserDefaults.standard
 
@@ -56,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
+        updateIcon()  // the first scan takes a moment, and there's no icon until this
         tick()
         let timer = Timer(timeInterval: Self.pollInterval, repeats: true) { _ in
             MainActor.assumeIsolated { self.tick() }
@@ -71,11 +81,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lidSleep.set(false)
     }
 
+    /// Starts a scan, which acts on what it finds when it ends. With no scan to wait
+    /// for, or one still running since the last tick, acts on what is known now, so a
+    /// slow scan can't hold up the battery floor or the end of the grace period.
     private func tick() {
-        let now = Date()
-        working = mode == .auto ? AgentActivity.workingSessions(of: AgentActivity.all.filter(isWatched), now: now) : []
-        if !working.isEmpty { lastWorkingAt = now }
+        if mode != .auto || isScanning { apply() }
+        startScan()
+    }
 
+    private func startScan() {
+        guard mode == .auto, !isScanning else { return }
+        isScanning = true
+        let watched = AgentActivity.all.filter(isWatched)
+        scanQueue.async {
+            let found = AgentActivity.workingSessions(of: watched)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self.finishScan(found) }
+            }
+        }
+    }
+
+    private func finishScan(_ found: [AgentSession]) {
+        isScanning = false
+        // The menu may have changed the mode or the watched agents since it started.
+        guard mode == .auto else { return }
+        let sessions = watchedOnly(found)
+        working = sessions
+        if !sessions.isEmpty { lastWorkingAt = Date() }
+        apply()
+    }
+
+    private func watchedOnly(_ sessions: [AgentSession]) -> [AgentSession] {
+        let names = Set(AgentActivity.all.filter(isWatched).map(\.name))
+        return sessions.filter { names.contains($0.agent) }
+    }
+
+    /// Sets sleep, the icon and an open menu's status lines from the mode, the last
+    /// scan and the battery.
+    private func apply() {
+        // Nothing to go on until the first scan ends, so leave sleep as it is.
+        if mode == .auto, working == nil { return }
+        let now = Date()
         var awake =
             switch mode {
             case .never: false
@@ -95,6 +141,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         survivesLidClose =
             awake && (lidSleep.isDisabledByUs || (lidClosedAllowed && LidSleep.systemSleepDisabled() == true))
         updateIcon()
+        activityItem?.title = activityStatus
+        sleepItem?.title = sleepStatus
     }
 
     private func updateIcon() {
@@ -114,6 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .never: return "Keep-awake is off"
         case .always: return "Keeping awake until you turn it off"
         case .auto:
+            guard let working else { return "Checking for working agents…" }
             guard !working.isEmpty else {
                 return isAwake ? "Agent just finished" : "No agent is working"
             }
@@ -134,12 +183,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Menu
 
+    /// Runs before the menu appears, so it only shows what is already known. Anything
+    /// slow here, a scan or a call to sudo or pmset, delays the menu opening.
     func menuNeedsUpdate(_ menu: NSMenu) {
-        lidSleep.refreshPermission()
-        tick()
+        startScan()
         menu.removeAllItems()
-        menu.addItem(disabled(activityStatus))
-        menu.addItem(disabled(sleepStatus))
+        let activity = disabled(activityStatus)
+        let sleep = disabled(sleepStatus)
+        menu.addItem(activity)
+        menu.addItem(sleep)
+        activityItem = activity
+        sleepItem = sleep
         if lidSleep.restoreFailed {
             menu.addItem(action("Restore Sleep Now…", #selector(restoreSleep)))
         }
@@ -153,7 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.indentationLevel = 1
             menu.addItem(item)
         }
-        let lid = action("Even with the Lid Closed", #selector(toggleLidClosed))
+        let lid = action("Even with the Lid Closed", #selector(toggleLidClosed(_:)))
         lid.state = lidClosedAllowed && lidSleep.isPermitted ? .on : .off
         if lidClosedAllowed && !lidSleep.isPermitted { lid.title = "Allow Keeping Awake with the Lid Closed…" }
         lid.indentationLevel = 1
@@ -193,20 +247,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let raw = sender.representedObject as? String, let chosen = Mode(rawValue: raw) else { return }
         mode = chosen
         lastWorkingAt = nil
+        working = nil
         tick()
     }
 
     @objc private func toggleAgent(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
         defaults.set(sender.state != .on, forKey: "watch.\(id)")
+        working = working.map(watchedOnly)
         tick()
     }
 
-    @objc private func toggleLidClosed() {
-        if lidClosedAllowed && lidSleep.isPermitted {
+    @objc private func toggleLidClosed(_ sender: NSMenuItem) {
+        // By what the menu showed: a scan that ended while it was open may have
+        // refreshed the permission since.
+        if sender.state == .on {
             lidClosedAllowed = false
         } else {
             lidClosedAllowed = true
+            lidSleep.refreshPermission()
             if !lidSleep.isPermitted { askForLidPermission() }
         }
         tick()

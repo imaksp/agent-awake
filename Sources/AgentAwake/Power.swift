@@ -40,7 +40,10 @@ final class LidSleep {
     private static let pmset = "/usr/bin/pmset"
 
     private let marker: URL
-    private(set) var isPermitted = false
+    /// Whether the sudoers rule is in place. Cheap enough for the menu to read: what
+    /// sudo said last, plus a look for the file in case the rule was removed since.
+    var isPermitted: Bool { sudoAllows && FileManager.default.fileExists(atPath: Self.sudoersFile) }
+    private var sudoAllows = false
     private(set) var isDisabledByUs = false
     /// Sleep is disabled because of us and putting it back failed, for example
     /// because the sudoers rule was removed. The menu offers a password fallback.
@@ -63,7 +66,7 @@ final class LidSleep {
     /// `sudo -l` alone isn't enough: it skips the password check when the user has
     /// any other NOPASSWD rule, and then an admin's `%admin ALL` matches pmset too.
     func refreshPermission() {
-        isPermitted =
+        sudoAllows =
             FileManager.default.fileExists(atPath: Self.sudoersFile)
             && run("/usr/bin/sudo", ["-n", "-l", Self.pmset, "-a", "disablesleep", "1"]) == 0
     }
@@ -72,6 +75,9 @@ final class LidSleep {
     /// manual `pmset` change is corrected on the next one.
     func set(_ disabled: Bool) {
         if disabled {
+            // One failed check, say on an overloaded Mac, mustn't turn this off for
+            // good. Costs nothing without the rule: sudo is asked only if it exists.
+            if !isPermitted { refreshPermission() }
             guard isPermitted, Self.systemSleepDisabled() == false else { return }
             do {
                 try String(getpid()).write(to: marker, atomically: true, encoding: .utf8)
@@ -79,7 +85,10 @@ final class LidSleep {
                 return  // never disable sleep without the marker that undoes it
             }
             isDisabledByUs = pmsetDisableSleep(true)
-            if !isDisabledByUs { try? FileManager.default.removeItem(at: marker) }
+            if !isDisabledByUs {
+                try? FileManager.default.removeItem(at: marker)
+                refreshPermission()
+            }
         } else if isDisabledByUs {
             // Sleep may be back even though our call failed: restored by hand with
             // `sudo pmset`, or by the password fallback.
@@ -221,9 +230,13 @@ private func capture(_ path: String, _ arguments: [String]) -> String? {
     task.arguments = arguments
     task.standardOutput = pipe
     task.standardError = FileHandle.nullDevice
+    // Not waitUntilExit, which spins the run loop: a tick or a finished scan could
+    // then run in the middle of the caller.
+    let exited = DispatchSemaphore(value: 0)
+    task.terminationHandler = { _ in exited.signal() }
     guard (try? task.run()) != nil else { return nil }
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    task.waitUntilExit()
+    exited.wait()
     guard task.terminationStatus == 0 else { return nil }
     return String(data: data, encoding: .utf8)
 }
