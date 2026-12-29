@@ -100,7 +100,26 @@ write("claude/-work-bg/waiting/subagents/agent-1.jsonl", [prompt, endTurn], age:
 write("claude/-work-bg/waited-too-long.jsonl", [prompt, endTurn], age: 3 * 60 * 60)
 write("claude/-work-bg/task-ended.jsonl", [prompt, endTurn], age: 40 * 60)
 let tasks = "/private/tmp/claude-501/-work-bg"
+
+// Reopening a session appends undated bookkeeping, so the file is newer than its turn.
+func dated(_ line: String, age: TimeInterval) -> String {
+    let date = Date().addingTimeInterval(-age).formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+    return line.replacingOccurrences(of: #"{"type":"#, with: #"{"timestamp":"\#(date)","type":"#, options: .anchored)
+}
+let bookkeeping = [#"{"type":"cost-state"}"#, #"{"type":"tools-used"}"#, #"{"type":"api-request-route"}"#]
+write(
+    "claude/-work-re/reopened-cut-off.jsonl",
+    [dated(toolUse, age: 14 * 60 * 60), dated(toolResult, age: 14 * 60 * 60)] + bookkeeping, age: 10)
+write(
+    "claude/-work-re/reopened-resumed.jsonl",
+    [dated(toolResult, age: 14 * 60 * 60)] + bookkeeping + [dated(prompt, age: 5)], age: 5)
+write(
+    "claude/-work-re/reopened-long-wait.jsonl",
+    [dated(prompt, age: 3 * 60 * 60), dated(endTurn, age: 3 * 60 * 60)] + bookkeeping, age: 10)
+write("claude/-work-re/dated-wait.jsonl", [dated(endTurn, age: 40 * 60)], age: 40 * 60)
 let taskOutputs: Set = [
+    "\(tasks)/reopened-long-wait/tasks/b5.output",
+    "\(tasks)/dated-wait/tasks/b6.output",
     "\(tasks)/waiting/tasks/b1.output",
     "\(tasks)/waited-too-long/tasks/b2.output",
     "\(tasks)/not-a-task/b3.output",
@@ -112,14 +131,17 @@ func names(_ sessions: [AgentSession]) -> [String] { sessions.map(\.log.lastPath
 let claudeFound = AgentActivity.workingSessions(
     of: ClaudeCode(root: root.appendingPathComponent("claude"), openOutputs: { taskOutputs }))
 check(
-    names(claudeFound) == ["long-tool.jsonl", "running.jsonl", "unreadable-fresh.jsonl", "waiting.jsonl"],
+    names(claudeFound) == [
+        "dated-wait.jsonl", "long-tool.jsonl", "reopened-resumed.jsonl", "running.jsonl", "unreadable-fresh.jsonl",
+        "waiting.jsonl",
+    ],
     "claude sessions, got \(names(claudeFound))")
 check(
-    claudeFound.map { $0.project ?? "-" }.sorted() == ["-", "api", "api", "api"],
+    claudeFound.map { $0.project ?? "-" }.sorted() == ["-", "api", "api", "api", "api", "api"],
     "claude projects, got \(claudeFound.map { $0.project ?? "-" })")
 check(
     names(AgentActivity.workingSessions(of: ClaudeCode(root: root.appendingPathComponent("claude"), openOutputs: { [] })))
-        == ["long-tool.jsonl", "running.jsonl", "unreadable-fresh.jsonl"],
+        == ["long-tool.jsonl", "reopened-resumed.jsonl", "running.jsonl", "unreadable-fresh.jsonl"],
     "without a running task the wait is idle")
 
 // A real process writing to a task file is found.

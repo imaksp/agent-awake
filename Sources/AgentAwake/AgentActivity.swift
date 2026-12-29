@@ -28,6 +28,10 @@ protocol AgentSource: Sendable {
     /// they don't show it.
     func state(newestFirst entries: [[String: Any]]) -> TurnState?
     func project(newestFirst entries: [[String: Any]]) -> String?
+    /// When the turn last moved, by the entries' own dates, or nil when they don't
+    /// show it. The log's write time can be later: an agent may write to an old log
+    /// just by reopening it.
+    func lastActive(newestFirst entries: [[String: Any]]) -> Date?
     /// Sessions with a background task still running, such as a shell command the
     /// agent ended its reply to wait for. Its log goes quiet until the task ends, so
     /// it can't show this. Read once per scan.
@@ -39,6 +43,7 @@ protocol AgentSource: Sendable {
 extension AgentSource {
     var readsEntries: Bool { true }
     func shouldDescend(into folder: URL) -> Bool { true }
+    func lastActive(newestFirst entries: [[String: Any]]) -> Date? { nil }
     func sessionsWithBackgroundTasks() -> Set<String> { [] }
     func mainSession(of log: URL) -> String? { nil }
 }
@@ -46,16 +51,16 @@ extension AgentSource {
 enum AgentActivity {
     static let all: [any AgentSource] = [ClaudeCode(), GeminiCLI(), Antigravity()]
 
-    /// A log untouched this long is not working, whatever it says: a permission
-    /// prompt left waiting, or a process that died mid-turn.
+    /// A turn that hasn't moved for this long is not working, whatever its log says:
+    /// a permission prompt left waiting, or a process that died mid-turn.
     static let staleAfter: TimeInterval = 30 * 60
 
     /// If the last entries don't show the state, a log written this recently counts
     /// as working. Logs with an unknown format still keep the Mac awake through a turn.
     static let freshFor: TimeInterval = 3 * 60
 
-    /// A session waiting on a background task counts as working until its log has
-    /// been untouched this long. Long enough for a test suite or benchmark run; it
+    /// A session waiting on a background task counts as working until its last turn
+    /// is this old. Long enough for a test suite or benchmark run; it
     /// stops a dev server left running in the background from holding the Mac awake
     /// all day.
     static let backgroundTaskLimit: TimeInterval = 2 * 60 * 60
@@ -83,9 +88,11 @@ enum AgentActivity {
                 values.isRegularFile == true,
                 let modified = values.contentModificationDate
             else { continue }
-            let age = now.timeIntervalSince(modified)
+            var age = now.timeIntervalSince(modified)
             let waitsOnTask = source.mainSession(of: url).map(backgroundTasks.contains) ?? false
-            guard age < (waitsOnTask ? backgroundTaskLimit : staleAfter) else { continue }
+            let limit = waitsOnTask ? backgroundTaskLimit : staleAfter
+            // Checked before reading too, so old logs are never opened.
+            guard age < limit else { continue }
 
             var entries: [[String: Any]] = []
             var state: TurnState?
@@ -97,6 +104,10 @@ enum AgentActivity {
                 state = source.state(newestFirst: entries)
                 if state != nil || !tail.truncated { break }
             }
+            if let lastActive = source.lastActive(newestFirst: entries) {
+                age = max(age, now.timeIntervalSince(lastActive))
+            }
+            guard age < limit else { continue }
             guard waitsOnTask || (state ?? (age < freshFor ? .working : .idle)) == .working else { continue }
             sessions.append(AgentSession(agent: source.name, project: source.project(newestFirst: entries), log: url))
         }

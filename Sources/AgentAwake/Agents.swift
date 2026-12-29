@@ -91,6 +91,16 @@ struct ClaudeCode: AgentSource {
         return answersTool ? .working : nil
     }
 
+    /// The date of the newest message. Reopening a session, as VS Code does for its
+    /// open tabs when it starts, appends undated bookkeeping entries (`cost-state`,
+    /// `api-request-route`, ...), which make a turn cut off days ago look just written.
+    func lastActive(newestFirst entries: [[String: Any]]) -> Date? {
+        let newest = entries.first { ["user", "assistant"].contains($0["type"] as? String) }
+        return (newest?["timestamp"] as? String).flatMap {
+            try? Date($0, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+        }
+    }
+
     /// User entries that never start a model turn: Esc, and local slash commands
     /// (/compact, /model, ...), which log their output with no reply after it.
     private static let localOnlyPrefixes = [

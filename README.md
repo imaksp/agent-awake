@@ -47,11 +47,12 @@ yours still has that file as its standard output, the session is waiting on it. 
 app checks only standard output and standard error of your own processes, so this
 costs two system calls per process.
 
-Limits keep a stuck session from holding the Mac awake forever. A log untouched for
-30 minutes stops counting (a forgotten permission prompt, or a window closed
+Limits keep a stuck session from holding the Mac awake forever. A turn with nothing
+new for 30 minutes stops counting (a forgotten permission prompt, or a window closed
 mid-turn). A session waiting on a background task counts for up to 2 hours since
-its log was last written, so a dev server left running doesn't hold the Mac awake
-all day. And the Mac stays awake for only 60 seconds after the last working turn.
+its last message, so a dev server left running doesn't hold the Mac awake all day.
+For Claude Code both are measured from the date of the last message, not the file's
+write time, because reopening an old session writes to its log. And the Mac stays awake for only 60 seconds after the last working turn.
 
 ## Menu
 
